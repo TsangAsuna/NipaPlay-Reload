@@ -1465,11 +1465,11 @@ class ErikaPlayerAdapter
 
   Future<void> setUpscaler(PlayerUpscalerMode mode) async {
     if (!availableUpscalerModes.contains(mode)) return;
-    // 先翻弹幕所有权标志（supportsNativeDanmaku 读它），再调原生；
-    // 调用方在 setUpscaler 返回后做弹幕归属调和。
-    // 放在可用性守卫之后：无效档位（如跨平台残留的桌面专属索引）直接
-    // early-return，不翻转弹幕所有权。
-    _upscalerActiveForDanmaku = mode != PlayerUpscalerMode.off;
+    // 弹幕所有权由"原生是否接受该档位"决定，不在调用前投机翻转:
+    // 先前版本先翻标志再 await 原生, catch 又一律 reset(false), 导致
+    // "关超分被拒"也被误判成成功回到 native, owner 与真实渲染不符。
+    // 现在保留旧 owner 直到原生确认, 成功才按请求意图翻; 失败保持原样。
+    final wasUpscalerActive = _upscalerActiveForDanmaku;
     _lastUpscalerStatus = PlayerUpscalerStatus(
       requestedMode: mode,
       activeBackend: mode == PlayerUpscalerMode.off
@@ -1484,14 +1484,19 @@ class ErikaPlayerAdapter
     try {
       await _player.setUpscaler(_toNativeUpscalerMode(mode));
       _lastUpscalerStatus = await getUpscalerStatus();
+      // 原生已接受: 按请求意图翻 owner。调用方随后 await 归属调和,
+      // 静音旧渲染器先于暴露新叠层, 避免切换瞬间双层。
+      _upscalerActiveForDanmaku = mode != PlayerUpscalerMode.off;
     } catch (error) {
       debugPrint('Erika: set upscaler failed: $error');
       // 原生拒绝（如引擎不支持该后端）：超分实际未生效。
-      // 1) 弹幕所有权回到 native——超分没开就无需回退 Flutter 叠层；
+      // 1) 弹幕所有权保持原样——原生拒绝了这次切换, 实际渲染没变,
+      //    不能把 off 的失败误判成"回到 native"、也不能把 on 的失败
+      //    误判成"仍在超分需 Flutter 叠层";
       // 2) 状态置 unknown，播放信息"实际后端"显示"未知"，与成功但未激活
       //    （inactive）区分；不 rethrow——初始化/换内核路径没有 catch，
       //    抛出会打断播放流程，设置页的失败可见性由状态回读兜底。
-      _upscalerActiveForDanmaku = false;
+      _upscalerActiveForDanmaku = wasUpscalerActive;
       _lastUpscalerStatus = PlayerUpscalerStatus(
         requestedMode: mode,
         activeBackend: PlayerUpscalerBackendStatus.unknown,

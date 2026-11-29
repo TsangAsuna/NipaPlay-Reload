@@ -16,17 +16,23 @@ void main() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   final calls = <MethodCall>[];
   var requested = 0;
+  var rejectUpscaler = false;
 
   setUp(() {
     debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
     calls.clear();
     requested = 0;
+    rejectUpscaler = false;
     messenger.setMockMethodCallHandler(events, (_) async => null);
     messenger.setMockMethodCallHandler(channel, (call) async {
       calls.add(call);
       if (call.method == 'create') return 31;
-      if (call.method == 'setUpscaler')
+      if (call.method == 'setUpscaler') {
+        if (rejectUpscaler) {
+          throw PlatformException(code: 'ERIKA_ERROR', message: 'rejected');
+        }
         requested = (call.arguments as Map)['mode'] as int;
+      }
       if (call.method == 'getUpscalerStatus') {
         return {'requestedMode': requested, 'activeBackend': 9};
       }
@@ -83,6 +89,25 @@ void main() {
     } finally {
       await player.disposeAsync();
       await directory.delete(recursive: true);
+    }
+  });
+
+  test('native rejection keeps danmaku ownership unchanged', () async {
+    final player = ErikaPlayerAdapter();
+    try {
+      expect(player.supportsNativeDanmaku, isTrue);
+      // Native accepts "on": ownership flips to the Flutter overlay.
+      await player.setUpscaler(PlayerUpscalerMode.erikaArtCnnC4F16);
+      expect(player.supportsNativeDanmaku, isFalse);
+      // Native rejects "off": actual rendering is still upscaled, so the
+      // owner must stay on Flutter (old code reset it to native on any error).
+      rejectUpscaler = true;
+      await player.setUpscaler(PlayerUpscalerMode.off);
+      expect(player.supportsNativeDanmaku, isFalse,
+          reason: 'native rejected the change; rendering is still upscaled, '
+              'so danmaku ownership must remain with the Flutter overlay');
+    } finally {
+      await player.disposeAsync();
     }
   });
 }

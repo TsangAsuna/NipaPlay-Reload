@@ -958,7 +958,7 @@ extension VideoPlayerStatePreferences on VideoPlayerState {
     // 超分档位决定弹幕所有权（开启→回退 Flutter 叠层；关闭→原生合成），
     // 这里触发一次调和：Flutter 叠层重新喂当前弹幕列表，原生路径重推配置。
     try {
-      handleDanmakuRendererChanged();
+      await handleDanmakuRendererChanged();
     } catch (_) {}
   }
 

@@ -65,24 +65,35 @@ extension VideoPlayerStateDanmaku on VideoPlayerState {
   /// Reconciles danmaku after the persisted plugin renderer changes. A player
   /// kernel with native danmaku always keeps ownership; plugin selection only
   /// becomes effective on playback kernels without native danmaku.
-  void handleDanmakuRendererChanged() {
+  Future<void> handleDanmakuRendererChanged() async {
     try {
       if (!player.supportsNativeDanmaku) {
-        // 所有权切回 Flutter（如 Erika 超分开启）：把当前合并列表喂给
-        // Flutter 弹幕控制器，否则叠层恢复后是空的，要等下一次 loadDanmaku。
+        // 所有权切到 Flutter（如 Erika 超分开启）:
+        // 1) 先 await 关掉内核侧弹幕——FSR 1.0 的 scalar 后端不进 CNN
+        //    合成管线, 不静音会和 Flutter 叠层清晰叠成两层;
+        // 2) 再把当前合并列表喂给 Flutter 控制器, 否则叠层恢复后是空的;
+        // 3) 最后才通知 UI 暴露叠层。静音先于暴露, 切换瞬间不会双层。
+        await player.setNativeDanmakuEnabled(false);
         if (_danmakuList.isNotEmpty) {
           danmakuController?.loadDanmaku(_danmakuList);
         }
-        // 必须显式关掉内核侧弹幕，否则内核继续画原生弹幕 + Flutter 叠层
-        // 再画一份 = 双层（FSR 1.0 实测：scalar 后端不进 CNN 合成管线，
-        // 原生弹幕清晰可见地与叠层叠加）。
-        unawaited(player.setNativeDanmakuEnabled(false));
         _notifyListeners();
         return;
       }
-      _syncErikaDanmakuConfig();
-      unawaited(player.loadNativeDanmaku(_danmakuList));
+      // 反向切回 native: 先清 Flutter 叠层, 再按序下发配置与列表;
+      // 配置必须 await 完成, 否则原生 retainer 会用旧 trackGapRatio
+      // 排布首批弹幕, 表现为"关超分后弹幕间距全没了"。
       danmakuController?.clearDanmaku();
+      await player.setNativeDanmakuConfig(
+        fontSize: effectiveNativeDanmakuFontSize,
+        displayArea: _danmakuDisplayArea,
+        mergeDuplicates: _mergeDanmaku,
+        allowStacking: _danmakuStacking,
+        scrollDurationSeconds: danmakuScrollDurationSeconds,
+        trackGapRatio: _danmakuDfmPlusTrackGap,
+      );
+      await player.setNativeDanmakuEnabled(_danmakuVisible);
+      await player.loadNativeDanmaku(_danmakuList);
     } catch (_) {}
     _notifyListeners();
   }

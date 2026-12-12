@@ -154,12 +154,25 @@ public class TextureHW: NSObject, FlutterTexture, ResizableTextureProtocol {
     textureContexts.reinit(objects: [], skipCheckArgs: true)
   }
 
+  // Counts frames dropped because all CVPixelBuffers were still owned by
+  // Flutter when mpv asked us to render. A burst here means the texture
+  // consumer cannot keep up (common on heavy 4K/10-bit frames) and is the
+  // only silent frame loss in the iOS libmpv render path.
+  private var droppedFrameCount: Int = 0
+  private var lastDropLogTime: CFTimeInterval = 0
+
   public func render(_ size: CGSize) {
     if renderContext == nil {
       return
     }
     let textureContext = textureContexts.nextAvailable()
     if textureContext == nil {
+      droppedFrameCount += 1
+      let now = CFAbsoluteTimeGetCurrent()
+      if lastDropLogTime == 0 || now - lastDropLogTime >= 1.0 {
+        lastDropLogTime = now
+        NSLog("TextureGL: dropped frame (buffer pool exhausted) total=%d size=%.0fx%.0f", droppedFrameCount, size.width, size.height)
+      }
       return
     }
 

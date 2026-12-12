@@ -107,12 +107,24 @@ public class TextureSW: NSObject, FlutterTexture, ResizableTextureProtocol {
     textureContexts.reinit(objects: [], skipCheckArgs: true)
   }
 
+  // Same silent-drop point as TextureHW: all CVPixelBuffers still owned by
+  // Flutter -> mpv's frame is discarded without a log. Count it so an iOS
+  // device capture can confirm/deny this as the stutter source.
+  private var droppedFrameCount: Int = 0
+  private var lastDropLogTime: CFTimeInterval = 0
+
   public func render(_ size: CGSize) {
     if renderContext == nil {
       return
     }
     let textureContext = textureContexts.nextAvailable()
     if textureContext == nil {
+      droppedFrameCount += 1
+      let now = CFAbsoluteTimeGetCurrent()
+      if lastDropLogTime == 0 || now - lastDropLogTime >= 1.0 {
+        lastDropLogTime = now
+        NSLog("TextureSW: dropped frame (buffer pool exhausted) total=%d size=%.0fx%.0f", droppedFrameCount, size.width, size.height)
+      }
       return
     }
 

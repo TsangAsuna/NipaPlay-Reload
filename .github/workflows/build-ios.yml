@@ -70,6 +70,10 @@ jobs:
       FVP_DEPS_URL: https://github.com/wang-bin/mdk-sdk/releases/latest/download/
       FVP_DEPS_LATEST: 1
       ERIKA_PREBUILT: "${{ inputs.erika-force-source-build && '0' || '1' }}"
+      # erika_flutter's CocoaPods/CMake runtime script reads *this* variable,
+      # not ERIKA_PREBUILT. Without it pod install still fetches the
+      # nonexistent Erika v0.2.1 prebuilt (404) and the IPA build fails.
+      ERIKA_FORCE_SOURCE_BUILD: "${{ inputs.erika-force-source-build && '1' || '0' }}"
     steps:
       - name: Select Xcode version
         run: sudo xcode-select -s /Applications/Xcode.app/Contents/Developer

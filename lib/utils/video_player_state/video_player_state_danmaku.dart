@@ -689,10 +689,23 @@ extension VideoPlayerStateDanmaku on VideoPlayerState {
         _setStatus(PlayerStatus.playing,
             message: '从缓存加载弹幕完成 (${cachedDanmaku.length}条)');
 
-        // 解析弹幕数据并添加到弹弹play轨道（优先 C++ 解析器）
-        final parsedDanmaku = await DanmakuParser.parseDanmakuListOptimized(
-            cachedDanmaku as List<dynamic>?,
-            (data) => compute(parseDanmakuListInBackground, data));
+        // 解析弹幕数据并添加到弹弹play轨道（优先 C++ 解析器）。
+        // 命中 parsed 边车时直接复用标准化结果，跳过 2.8 万条重新解析。
+        List<Map<String, dynamic>> parsedDanmaku;
+        final cachedParsed =
+            await DanmakuCacheManager.getParsedDanmakuFromCache(episodeId);
+        if (cachedParsed != null && cachedParsed.isNotEmpty) {
+          debugPrint('命中解析后弹幕缓存，跳过解析: ${cachedParsed.length}条');
+          parsedDanmaku = cachedParsed;
+        } else {
+          parsedDanmaku = await DanmakuParser.parseDanmakuListOptimized(
+              cachedDanmaku as List<dynamic>?,
+              (data) => compute(parseDanmakuListInBackground, data));
+          if (!canContinue()) return;
+          // 纯优化：异步写回，不阻塞加载；失败静默（缓存层已吞异常）。
+          unawaited(DanmakuCacheManager.saveParsedDanmakuToCache(
+              episodeId, parsedAnimeId, parsedDanmaku));
+        }
         if (!canContinue()) return;
 
         _danmakuTracks['dandanplay'] = {

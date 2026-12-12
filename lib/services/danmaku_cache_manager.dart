@@ -18,6 +18,7 @@ Future<Map<String, dynamic>> _readLegacyDanmakuMetadata(String filePath) async {
 
 class DanmakuCacheManager {
   static const String _cacheKeyPrefix = 'danmaku_cache_';
+  static const String _parsedCacheKeyPrefix = 'danmaku_parsed_';
   static const int _oldAnimeThreshold = 18343;
   static const Duration _oldAnimeCacheDuration = Duration(days: 7);
   static const Duration _newAnimeCacheDuration = Duration(hours: 2);
@@ -41,6 +42,24 @@ class DanmakuCacheManager {
   static Future<void> saveDanmakuToCache(
           String episodeId, int animeId, List<dynamic> comments) =>
       _serialized(() => _saveDanmakuToCache(episodeId, animeId, comments));
+
+  /// Bump when the standardized danmaku shape changes; stale parsed sidecars
+  /// are ignored and transparently rebuilt from the raw comment cache.
+  static const int _parsedCacheVersion = 1;
+
+  /// Returns already-standardized danmaku from the parsed sidecar. The sidecar
+  /// is tied to the raw cache's timestamp/animeId, so it can never outlive a
+  /// refreshed comment list. Returns null on miss/staleness — callers must
+  /// fall back to getDanmakuFromCache() + parsing, then saveParsedDanmaku().
+  static Future<List<Map<String, dynamic>>?> getParsedDanmakuFromCache(
+          String episodeId) =>
+      _serialized(() => _getParsedDanmakuFromCache(episodeId));
+
+  /// Persists standardized danmaku so a cache hit skips the expensive parse.
+  static Future<void> saveParsedDanmakuToCache(
+          String episodeId, int animeId, List<Map<String, dynamic>> danmaku) =>
+      _serialized(
+          () => _saveParsedDanmakuToCache(episodeId, animeId, danmaku));
   static Future<void>? _cleanup;
   static Future<void> clearExpiredCache() async {
     final cleanup = _cleanup ??= _clearExpiredCache();
@@ -291,6 +310,74 @@ class DanmakuCacheManager {
     }
   }
 
+  static Future<String> _getParsedCacheFilePath(String episodeId) async {
+    final directory = await _getDanmakuCacheDirectory();
+    return '${directory.path}/$_parsedCacheKeyPrefix$episodeId.json';
+  }
+
+  /// Removes the parsed sidecar that belongs to a raw cache file. The raw
+  /// filename is `danmaku_cache_<episodeId>.json`; derive the matching sidecar.
+  static Future<void> _deleteParsedSidecarFor(io.File rawFile) async {
+    try {
+      final name = path.basename(rawFile.path);
+      if (!name.startsWith(_cacheKeyPrefix) || !name.endsWith('.json')) return;
+      final episodeId = name.substring(
+          _cacheKeyPrefix.length, name.length - '.json'.length);
+      final sidecar = io.File(await _getParsedCacheFilePath(episodeId));
+      if (await sidecar.exists()) await sidecar.delete();
+    } catch (_) {
+      // Sidecar cleanup is best-effort.
+    }
+  }
+
+  static Future<List<Map<String, dynamic>>?> _getParsedDanmakuFromCache(
+      String episodeId) async {
+    if (kIsWeb) return null;
+    try {
+      final parsedFile = io.File(await _getParsedCacheFilePath(episodeId));
+      if (!await parsedFile.exists()) return null;
+      final parsed = json.decode(await parsedFile.readAsString())
+          as Map<String, dynamic>;
+      if (parsed['version'] != _parsedCacheVersion) return null;
+
+      // Tie the sidecar to the raw cache generation: if comments were
+      // refreshed, the standardized list must be rebuilt.
+      final rawFile = io.File(await _getCacheFilePath(episodeId));
+      if (!await rawFile.exists()) return null;
+      final meta = await _metadata(rawFile);
+      if (parsed['timestamp'] != meta['timestamp'] ||
+          parsed['animeId'] != meta['animeId']) {
+        return null;
+      }
+
+      final rawList = parsed['danmaku'] as List<dynamic>;
+      return rawList
+          .whereType<Map<String, dynamic>>()
+          .toList(growable: false);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> _saveParsedDanmakuToCache(String episodeId, int animeId,
+      List<Map<String, dynamic>> danmaku) async {
+    if (kIsWeb) return;
+    try {
+      final rawFile = io.File(await _getCacheFilePath(episodeId));
+      if (!await rawFile.exists()) return;
+      final meta = await _metadata(rawFile);
+      final parsedFile = io.File(await _getParsedCacheFilePath(episodeId));
+      await parsedFile.writeAsString(json.encode({
+        'version': _parsedCacheVersion,
+        'timestamp': meta['timestamp'],
+        'animeId': meta['animeId'] ?? animeId,
+        'danmaku': danmaku,
+      }));
+    } catch (_) {
+      // Parsed cache is a pure optimization: never fail danmaku loading.
+    }
+  }
+
   /// 去除重复的弹幕
   static List<dynamic> _removeDuplicateDanmaku(List<dynamic> comments) {
     final seen = <String>{};
@@ -351,12 +438,14 @@ class DanmakuCacheManager {
                   : _newAnimeCacheDuration;
 
               if (now.difference(cacheTime) > cacheDuration) {
+                await _deleteParsedSidecarFor(file);
                 await file.delete();
                 final meta = io.File('${file.path}.meta');
                 if (await meta.exists()) await meta.delete();
               }
             } catch (e) {
               // 如果文件损坏，直接删除
+              await _deleteParsedSidecarFor(file);
               if (await file.exists()) await file.delete();
               final meta = io.File('${file.path}.meta');
               if (await meta.exists()) await meta.delete();
@@ -383,8 +472,11 @@ class DanmakuCacheManager {
       await for (final entity in directory.list()) {
         if (entity is io.File) {
           final fileName = path.basename(entity.path);
-          if (fileName.startsWith(_cacheKeyPrefix) &&
-              (fileName.endsWith('.json') || fileName.endsWith('.json.meta'))) {
+          final isRawCache = fileName.startsWith(_cacheKeyPrefix) &&
+              (fileName.endsWith('.json') || fileName.endsWith('.json.meta'));
+          final isParsedSidecar = fileName.startsWith(_parsedCacheKeyPrefix) &&
+              fileName.endsWith('.json');
+          if (isRawCache || isParsedSidecar) {
             try {
               await entity.delete();
             } catch (_) {

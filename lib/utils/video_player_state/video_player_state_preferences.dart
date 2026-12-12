@@ -457,7 +457,7 @@ extension VideoPlayerStatePreferences on VideoPlayerState {
     _danmakuRandomColorEnabled = enabled;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(SettingsKeys.danmakuRandomColorEnabled, enabled);
-    _updateMergedDanmakuList();
+    await _updateMergedDanmakuList();
   }
 
   // 切换弹幕堆叠状态

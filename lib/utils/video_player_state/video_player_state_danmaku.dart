@@ -28,6 +28,331 @@ class _SpoilerAiRequestConfig {
   });
 }
 
+/// 单条启用轨道的后台输入：弹幕列表 + 该轨道自己的时间偏移。
+class _DanmakuMergeTrackInput {
+  final List<Map<String, dynamic>> danmakuList;
+  final double offset;
+
+  const _DanmakuMergeTrackInput({
+    required this.danmakuList,
+    required this.offset,
+  });
+}
+
+/// 弹幕合并/排序/过滤的后台参数。所有字段都可跨 isolate 发送。
+///
+/// 只搬运纯计算所需的输入；UI 副作用（剧透 AI 分析、原生弹幕交接、
+/// overlay key、notifyListeners 等）仍留在 UI isolate 侧。
+class _DanmakuMergeComputeParams {
+  /// 按 _danmakuTracks.keys 顺序展平的启用轨道（每条轨道保留自己的 offset）。
+  final List<_DanmakuMergeTrackInput> tracks;
+  final bool blockTopDanmaku;
+  final bool blockBottomDanmaku;
+  final bool blockScrollDanmaku;
+  final bool spoilerPreventionEnabled;
+  final List<String> spoilerDanmakuTexts;
+  final List<String> danmakuBlockWords;
+  final List<String> pluginDanmakuBlockWords;
+  final bool randomColorEnabled;
+  final Map<String, dynamic>? locallySentDanmaku;
+  final bool locallySentTrackEnabled;
+
+  const _DanmakuMergeComputeParams({
+    required this.tracks,
+    required this.blockTopDanmaku,
+    required this.blockBottomDanmaku,
+    required this.blockScrollDanmaku,
+    required this.spoilerPreventionEnabled,
+    required this.spoilerDanmakuTexts,
+    required this.danmakuBlockWords,
+    required this.pluginDanmakuBlockWords,
+    required this.randomColorEnabled,
+    this.locallySentDanmaku,
+    required this.locallySentTrackEnabled,
+  });
+}
+
+/// 后台合并结果：既有排序后的全量列表，也有过滤/染色后的显示列表与统计。
+class _DanmakuMergeComputeResult {
+  final List<Map<String, dynamic>> mergedList;
+  final List<Map<String, dynamic>> filteredList;
+  final int totalCount;
+  final int mergedTopCount;
+  final int mergedBottomCount;
+  final int mergedScrollCount;
+  final int blockedTop;
+  final int blockedBottom;
+  final int blockedScroll;
+  final int filteredTopCount;
+  final int filteredBottomCount;
+  final int filteredScrollCount;
+  final Map<String, dynamic>? preparedLocallySentDanmaku;
+  final bool locallySentDisplayable;
+
+  const _DanmakuMergeComputeResult({
+    required this.mergedList,
+    required this.filteredList,
+    required this.totalCount,
+    required this.mergedTopCount,
+    required this.mergedBottomCount,
+    required this.mergedScrollCount,
+    required this.blockedTop,
+    required this.blockedBottom,
+    required this.blockedScroll,
+    required this.filteredTopCount,
+    required this.filteredBottomCount,
+    required this.filteredScrollCount,
+    required this.preparedLocallySentDanmaku,
+    required this.locallySentDisplayable,
+  });
+}
+
+// ---- 以下为后台 isolate 内复刻的纯函数（与原 UI 侧实现行为等价） ----
+
+String _bgNormalizeSpoilerMatchText(String text) {
+  final trimmed = text.trim();
+  if (trimmed.isEmpty) return '';
+  return trimmed.replaceAll(RegExp(r'\s+'), ' ');
+}
+
+bool _bgIsRegexRule(String word) {
+  if (!word.contains('/')) return false;
+  final parts = word.split('/');
+  return parts.length >= 3 && parts.first.isNotEmpty && parts.last.isEmpty;
+}
+
+(String, String)? _bgParseRegexRule(String word) {
+  if (!_bgIsRegexRule(word)) return null;
+  final firstSlash = word.indexOf('/');
+  final name = word.substring(0, firstSlash);
+  final pattern = word.substring(firstSlash + 1, word.length - 1);
+  return (name, pattern);
+}
+
+bool _bgShouldBlockDanmaku(
+  Map<String, dynamic> danmaku,
+  _DanmakuMergeComputeParams p,
+) {
+  final String type = danmaku['type']?.toString() ?? '';
+  final String content = danmaku['content']?.toString() ?? '';
+
+  if (p.blockTopDanmaku && type == 'top') return true;
+  if (p.blockBottomDanmaku && type == 'bottom') return true;
+  if (p.blockScrollDanmaku && type == 'scroll') return true;
+
+  if (p.spoilerPreventionEnabled && p.spoilerDanmakuTexts.isNotEmpty) {
+    final normalizedContent = _bgNormalizeSpoilerMatchText(content);
+    if (normalizedContent.isNotEmpty &&
+        p.spoilerDanmakuTexts.contains(normalizedContent)) {
+      return true;
+    }
+  }
+
+  for (final word in p.danmakuBlockWords) {
+    if (_bgIsRegexRule(word)) {
+      final parsed = _bgParseRegexRule(word);
+      if (parsed != null) {
+        final (_, pattern) = parsed;
+        try {
+          final regex = RegExp(pattern);
+          if (regex.hasMatch(content)) {
+            return true;
+          }
+        } catch (_) {
+          // 后台无 UI 日志通道；与原实现一致：无效正则视为不匹配。
+        }
+      }
+    } else {
+      if (content.contains(word)) {
+        return true;
+      }
+    }
+  }
+
+  for (final word in p.pluginDanmakuBlockWords) {
+    if (_bgIsRegexRule(word)) {
+      final parsed = _bgParseRegexRule(word);
+      if (parsed != null) {
+        final (_, pattern) = parsed;
+        try {
+          final regex = RegExp(pattern);
+          if (regex.hasMatch(content)) {
+            return true;
+          }
+        } catch (_) {
+          // 同上。
+        }
+      }
+    } else {
+      if (content.contains(word)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+double _bgResolveDanmakuTimeValue(dynamic value) {
+  if (value is num) return value.toDouble();
+  if (value is String) return double.tryParse(value) ?? 0.0;
+  return 0.0;
+}
+
+String _bgResolveDanmakuContent(Map<String, dynamic> item) {
+  final content = item['content'] ?? item['c'];
+  if (content == null) return '';
+  return content.toString();
+}
+
+String _bgFormatDanmakuTime(double value) {
+  if (value.isNaN || value.isInfinite) return '0';
+  final safeValue = value < 0 ? 0.0 : value;
+  final text = safeValue.toStringAsFixed(3);
+  return text.replaceFirst(RegExp(r'\.?0+$'), '');
+}
+
+int _bgStableDanmakuHash(String input) {
+  var hash = 2166136261;
+  for (final code in input.codeUnits) {
+    hash ^= code;
+    hash = (hash * 16777619) & 0x7fffffff;
+  }
+  return hash & 0x7fffffff;
+}
+
+String _bgResolveRandomizedDanmakuColor(Map<String, dynamic> item) {
+  final palette = DanmakuColorPresets.randomColorfulDanmakuColors;
+  if (palette.isEmpty) {
+    return 'rgb(255,255,255)';
+  }
+
+  final timeValue = _bgFormatDanmakuTime(
+    _bgResolveDanmakuTimeValue(item['time'] ?? item['t']),
+  );
+  final content = _bgResolveDanmakuContent(item);
+  final type = (item['type'] ?? item['y'] ?? '').toString();
+  final id = (item['id'] ?? item['cid'] ?? item['p'] ?? '').toString();
+  final signature = '$timeValue|$type|$id|$content';
+  final hash = _bgStableDanmakuHash(signature);
+  final color = palette[hash % palette.length];
+  return DanmakuColorPresets.toRgbString(color);
+}
+
+Map<String, dynamic> _bgPrepareDanmakuForDisplay(
+  Map<String, dynamic> item,
+  bool randomColorEnabled,
+) {
+  if (!randomColorEnabled) {
+    return item;
+  }
+
+  final randomizedColor = _bgResolveRandomizedDanmakuColor(item);
+  final currentColor = (item['color'] ?? item['r'])?.toString();
+  if (currentColor == randomizedColor) {
+    return item;
+  }
+
+  return <String, dynamic>{
+    ...item,
+    'color': randomizedColor,
+    'r': randomizedColor,
+  };
+}
+
+void _bgCountType(Map<String, dynamic> d, _TypeCounts counts) {
+  final t = d['type'];
+  if (t == 'top' || t == 5)
+    counts.top++;
+  else if (t == 'bottom' || t == 4)
+    counts.bottom++;
+  else
+    counts.scroll++;
+}
+
+class _TypeCounts {
+  int top = 0;
+  int bottom = 0;
+  int scroll = 0;
+}
+
+/// 后台顶层函数：合并已启用轨道 → 排序 → 类型统计 → 过滤 → 随机色映射。
+///
+/// 行为与原 `_updateMergedDanmakuList` UI 侧同步实现逐条等价：
+/// - 轨道合并用 DanmakuTrackTiming.offsetOf/shift；
+/// - 排序 key 为 `(time as num?)?.toDouble() ?? 0.0`；
+/// - 类型统计用 `top/5`、`bottom/4` 判定；
+/// - 过滤复用 shouldBlockDanmaku 的纯逻辑（7 项配置 + 3 个 helper）；
+/// - 随机色复用 _prepareDanmakuForDisplay 的签名与调色板。
+_DanmakuMergeComputeResult _mergeFilterDanmakuInBackground(
+  _DanmakuMergeComputeParams params,
+) {
+  final List<Map<String, dynamic>> mergedList = [];
+
+  // 合并所有启用的轨道，每条轨道应用自己的 offset。
+  for (final track in params.tracks) {
+    mergedList.addAll(track.danmakuList.map(
+      (comment) => DanmakuTrackTiming.shift(comment, track.offset),
+    ));
+  }
+
+  // 重新排序
+  mergedList.sort((a, b) {
+    final timeA = (a['time'] as num?)?.toDouble() ?? 0.0;
+    final timeB = (b['time'] as num?)?.toDouble() ?? 0.0;
+    return timeA.compareTo(timeB);
+  });
+
+  final mergedCounts = _TypeCounts();
+  for (final d in mergedList) {
+    _bgCountType(d, mergedCounts);
+  }
+
+  final blocked = _TypeCounts();
+  final filteredList = mergedList
+      .where((d) {
+        final bool result = !_bgShouldBlockDanmaku(d, params);
+        if (!result) {
+          _bgCountType(d, blocked);
+        }
+        return result;
+      })
+      .map((d) => _bgPrepareDanmakuForDisplay(d, params.randomColorEnabled))
+      .toList();
+
+  final filteredCounts = _TypeCounts();
+  for (final d in filteredList) {
+    _bgCountType(d, filteredCounts);
+  }
+
+  Map<String, dynamic>? preparedLocallySentDanmaku;
+  bool locallySentDisplayable = false;
+  final local = params.locallySentDanmaku;
+  if (local != null) {
+    preparedLocallySentDanmaku = Map<String, dynamic>.unmodifiable(
+      _bgPrepareDanmakuForDisplay(local, params.randomColorEnabled),
+    );
+    locallySentDisplayable =
+        params.locallySentTrackEnabled && !_bgShouldBlockDanmaku(local, params);
+  }
+
+  return _DanmakuMergeComputeResult(
+    mergedList: mergedList,
+    filteredList: filteredList,
+    totalCount: mergedList.length,
+    mergedTopCount: mergedCounts.top,
+    mergedBottomCount: mergedCounts.bottom,
+    mergedScrollCount: mergedCounts.scroll,
+    blockedTop: blocked.top,
+    blockedBottom: blocked.bottom,
+    blockedScroll: blocked.scroll,
+    filteredTopCount: filteredCounts.top,
+    filteredBottomCount: filteredCounts.bottom,
+    filteredScrollCount: filteredCounts.scroll,
+    preparedLocallySentDanmaku: preparedLocallySentDanmaku,
+    locallySentDisplayable: locallySentDisplayable,
+  );
+}
+
 extension VideoPlayerStateDanmaku on VideoPlayerState {
   // Only OHOS + MDK bounds the exit screenshot (it can stall after rotation).
   // Other platforms still take the last-frame thumbnail while resetting.
@@ -141,7 +466,7 @@ extension VideoPlayerStateDanmaku on VideoPlayerState {
     _danmakuTracks.clear();
     _danmakuTrackEnabled.clear();
     danmakuController?.clearDanmaku();
-    _updateMergedDanmakuList();
+    unawaited(_updateMergedDanmakuList());
   }
 
   Future<bool> _autoDetectAndLoadLocalDanmakuFromVideoDirectory(
@@ -401,7 +726,8 @@ extension VideoPlayerStateDanmaku on VideoPlayerState {
 
         // 重新计算合并后的弹幕列表
         if (!canContinue()) return;
-        _updateMergedDanmakuList();
+        await _updateMergedDanmakuList();
+        if (!canContinue()) return;
 
         // 弹幕到位后顺带推导片头区间（纯本地计算，失败静默降级）
         if (canContinue()) {
@@ -485,7 +811,8 @@ extension VideoPlayerStateDanmaku on VideoPlayerState {
 
         // 重新计算合并后的弹幕列表
         if (!canContinue()) return;
-        _updateMergedDanmakuList();
+        await _updateMergedDanmakuList();
+        if (!canContinue()) return;
 
         // 弹幕到位后顺带推导片头区间（纯本地计算，失败静默降级）
         if (canContinue()) {
@@ -611,7 +938,8 @@ extension VideoPlayerStateDanmaku on VideoPlayerState {
 
       // 重新计算合并后的弹幕列表
       if (!canContinue()) return;
-      _updateMergedDanmakuList();
+      await _updateMergedDanmakuList();
+      if (!canContinue()) return;
 
       debugPrint('本地弹幕轨道添加完成: $finalTrackName，共${comments.length}条');
       if (canContinue()) {
@@ -637,92 +965,75 @@ extension VideoPlayerStateDanmaku on VideoPlayerState {
   }
 
   // 更新合并后的弹幕列表
-  void _updateMergedDanmakuList({
+  //
+  // 合并/排序/过滤/随机色这四步纯计算放到后台 isolate 执行，避免 2.3 万条
+  // 弹幕在 UI isolate 同步处理造成约 760ms 卡顿。UI 副作用（剧透 AI 分析、
+  // 原生弹幕交接、overlay key、notify 等）仍在本函数内、拿到结果后执行。
+  Future<void> _updateMergedDanmakuList({
     bool preserveOverlay = false,
     Map<String, dynamic>? locallySentDanmaku,
     bool locallySentTrackEnabled = true,
-  }) {
-    final List<Map<String, dynamic>> mergedList = [];
+  }) async {
+    // 每次调用递增代次；compute 返回后若代次已变，说明配置/轨道在后台计算
+    // 期间被更新，丢弃本次结果，防止旧回包覆盖新状态。
+    final generation = ++_mergedDanmakuComputeGeneration;
 
-    // 合并所有启用的轨道
+    final tracks = <_DanmakuMergeTrackInput>[];
     for (final trackId in _danmakuTracks.keys) {
       if (_danmakuTrackEnabled[trackId] == true) {
         final trackData = _danmakuTracks[trackId]!;
         final trackDanmaku =
             trackData['danmakuList'] as List<Map<String, dynamic>>;
-        final offset = DanmakuTrackTiming.offsetOf(trackData);
-        mergedList.addAll(trackDanmaku.map(
-          (comment) => DanmakuTrackTiming.shift(comment, offset),
+        tracks.add(_DanmakuMergeTrackInput(
+          danmakuList: trackDanmaku,
+          offset: DanmakuTrackTiming.offsetOf(trackData),
         ));
       }
     }
 
-    // 重新排序
-    mergedList.sort((a, b) {
-      final timeA = (a['time'] as num?)?.toDouble() ?? 0.0;
-      final timeB = (b['time'] as num?)?.toDouble() ?? 0.0;
-      return timeA.compareTo(timeB);
-    });
+    final params = _DanmakuMergeComputeParams(
+      tracks: tracks,
+      blockTopDanmaku: _blockTopDanmaku,
+      blockBottomDanmaku: _blockBottomDanmaku,
+      blockScrollDanmaku: _blockScrollDanmaku,
+      spoilerPreventionEnabled: _spoilerPreventionEnabled,
+      spoilerDanmakuTexts: _spoilerDanmakuTexts.toList(),
+      danmakuBlockWords: List<String>.from(_danmakuBlockWords),
+      pluginDanmakuBlockWords: List<String>.from(_pluginDanmakuBlockWords),
+      randomColorEnabled: _danmakuRandomColorEnabled,
+      locallySentDanmaku: locallySentDanmaku,
+      locallySentTrackEnabled: locallySentTrackEnabled,
+    );
 
-    debugPrint("[updateMerged] 合并后的总弹幕: ${mergedList.length}");
-    int mergedTopCount = 0, mergedBottomCount = 0, mergedScrollCount = 0;
-    for (final d in mergedList) {
-      final t = d['type'];
-      if (t == 'top' || t == 5)
-        mergedTopCount++;
-      else if (t == 'bottom' || t == 4)
-        mergedBottomCount++;
-      else
-        mergedScrollCount++;
-    }
+    final startedAt = DateTime.now();
+    final result = await compute(_mergeFilterDanmakuInBackground, params);
+    if (_isDisposed || generation != _mergedDanmakuComputeGeneration) return;
+    final elapsedMs = DateTime.now().difference(startedAt).inMilliseconds;
+    debugPrint('[updateMerged] background compute elapsedMs=$elapsedMs');
+
+    final mergedList = result.mergedList;
+    final filteredList = result.filteredList;
+
+    debugPrint("[updateMerged] 合并后的总弹幕: ${result.totalCount}");
     debugPrint(
-        "[updateMerged] 合并后类型: 滚动:$mergedScrollCount, 顶部:$mergedTopCount, 底部:$mergedBottomCount");
+        "[updateMerged] 合并后类型: 滚动:${result.mergedScrollCount}, 顶部:${result.mergedTopCount}, 底部:${result.mergedBottomCount}");
 
-    _totalDanmakuCount = mergedList.length;
+    _totalDanmakuCount = result.totalCount;
+    // 剧透 AI 分析依赖实例状态（请求配置/定时器/当前视频路径等），不能搬进
+    // isolate；用后台返回的 mergedList 在 UI 侧调用。
     _maybeStartSpoilerDanmakuAnalysis(mergedList);
 
-    int blockedTop = 0, blockedBottom = 0, blockedScroll = 0;
-    final filteredList = mergedList
-        .where((d) {
-          final bool result = !shouldBlockDanmaku(d);
-          if (!result) {
-            final t = d['type'];
-            if (t == 'top' || t == 5)
-              blockedTop++;
-            else if (t == 'bottom' || t == 4)
-              blockedBottom++;
-            else
-              blockedScroll++;
-          }
-          return result;
-        })
-        .map(_prepareDanmakuForDisplay)
-        .toList();
-
-    int filteredTopCount = 0, filteredBottomCount = 0, filteredScrollCount = 0;
-    for (final d in filteredList) {
-      final t = d['type'];
-      if (t == 'top' || t == 5)
-        filteredTopCount++;
-      else if (t == 'bottom' || t == 4)
-        filteredBottomCount++;
-      else
-        filteredScrollCount++;
-    }
     debugPrint(
-        "[updateMerged] 被shouldBlockDanmaku过滤的: 顶部:$blockedTop, 底部:$blockedBottom, 滚动:$blockedScroll");
+        "[updateMerged] 被shouldBlockDanmaku过滤的: 顶部:${result.blockedTop}, 底部:${result.blockedBottom}, 滚动:${result.blockedScroll}");
     debugPrint(
-        "[updateMerged] 过滤后: 滚动:$filteredScrollCount, 顶部:$filteredTopCount, 底部:$filteredBottomCount");
+        "[updateMerged] 过滤后: 滚动:${result.filteredScrollCount}, 顶部:${result.filteredTopCount}, 底部:${result.filteredBottomCount}");
 
     _danmakuList = filteredList;
     _danmakuListVersion++;
 
-    if (locallySentDanmaku != null) {
-      _locallySentDanmaku = Map<String, dynamic>.unmodifiable(
-        _prepareDanmakuForDisplay(locallySentDanmaku),
-      );
-      _locallySentDanmakuDisplayable =
-          locallySentTrackEnabled && !shouldBlockDanmaku(locallySentDanmaku);
+    if (result.preparedLocallySentDanmaku != null) {
+      _locallySentDanmaku = result.preparedLocallySentDanmaku!;
+      _locallySentDanmakuDisplayable = result.locallySentDisplayable;
       _locallySentDanmakuListVersion = _danmakuListVersion;
       _locallySentDanmakuRevision++;
     }
@@ -1293,7 +1604,7 @@ extension VideoPlayerStateDanmaku on VideoPlayerState {
       if (isCurrentRun &&
           _spoilerPreventionEnabled &&
           _currentVideoPath == targetVideoPath) {
-        _updateMergedDanmakuList();
+        await _updateMergedDanmakuList();
         unawaited(_prebuildGPUDanmakuCharsetIfNeeded());
       }
 
@@ -1341,13 +1652,13 @@ extension VideoPlayerStateDanmaku on VideoPlayerState {
     final track = _danmakuTracks[trackId];
     if (track == null || danmakuTrackOffset(trackId) == offset) return;
     track['timeOffset'] = offset;
-    _updateMergedDanmakuList();
+    unawaited(_updateMergedDanmakuList());
   }
 
   void toggleDanmakuTrack(String trackId, bool enabled) {
     if (_danmakuTracks.containsKey(trackId)) {
       _danmakuTrackEnabled[trackId] = enabled;
-      _updateMergedDanmakuList();
+      unawaited(_updateMergedDanmakuList());
       _notifyListeners();
       debugPrint('弹幕轨道 $trackId ${enabled ? "启用" : "禁用"}');
     }
@@ -1363,7 +1674,7 @@ extension VideoPlayerStateDanmaku on VideoPlayerState {
     if (_danmakuTracks.containsKey(trackId)) {
       _danmakuTracks.remove(trackId);
       _danmakuTrackEnabled.remove(trackId);
-      _updateMergedDanmakuList();
+      unawaited(_updateMergedDanmakuList());
       _notifyListeners();
       debugPrint('删除弹幕轨道: $trackId');
     }
@@ -1706,13 +2017,13 @@ extension VideoPlayerStateDanmaku on VideoPlayerState {
       _danmakuTracks[trackId]!['count'] = trackDanmaku.length;
 
       // 重新计算合并后的弹幕列表
-      _updateMergedDanmakuList(
+      unawaited(_updateMergedDanmakuList(
         preserveOverlay: true,
         locallySentDanmaku: DanmakuTrackTiming.shift(
           localDanmaku, danmakuTrackOffset(trackId),
         ),
         locallySentTrackEnabled: _danmakuTrackEnabled[trackId] == true,
-      );
+      ));
 
       debugPrint('已将新弹幕添加到轨道 "$trackName": ${localDanmaku['content']}');
     }
@@ -1833,7 +2144,7 @@ extension VideoPlayerStateDanmaku on VideoPlayerState {
     }
 
     _applyTimelineDanmakuTrackForCurrentVideo();
-    _updateMergedDanmakuList();
+    await _updateMergedDanmakuList();
     _notifyListeners();
   }
 

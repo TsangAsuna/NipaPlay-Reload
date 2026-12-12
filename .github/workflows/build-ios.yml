@@ -74,6 +74,9 @@ jobs:
       # not ERIKA_PREBUILT. Without it pod install still fetches the
       # nonexistent Erika v0.2.1 prebuilt (404) and the IPA build fails.
       ERIKA_FORCE_SOURCE_BUILD: "${{ inputs.erika-force-source-build && '1' || '0' }}"
+      # The pod CMake script needs an Erika checkout when source-building.
+      ERIKA_REPO_ROOT: "${{ github.workspace }}/.erika-src"
+      ERIKA_NATIVE_PROFILE: lgpl
     steps:
       - name: Select Xcode version
         run: sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
@@ -84,6 +87,24 @@ jobs:
           token: ${{ github.token }}
           fetch-depth: 0
           submodules: recursive
+
+      - name: Prepare patched Erika source checkout
+        if: inputs.erika-force-source-build
+        shell: bash
+        run: |
+          set -euo pipefail
+          # erika_flutter's pod CMake source branch needs a full liberika
+          # checkout (with crates/erika_capi + native deps) at ERIKA_REPO_ROOT.
+          rm -rf "$GITHUB_WORKSPACE/.erika-src"
+          git init --quiet "$GITHUB_WORKSPACE/.erika-src"
+          git -C "$GITHUB_WORKSPACE/.erika-src" remote add origin https://github.com/AimesSoft/liberika.git
+          git -C "$GITHUB_WORKSPACE/.erika-src" fetch --quiet --depth 1 origin 787f7411e1995baebfb9b2e956ce72e7148c170a
+          git -C "$GITHUB_WORKSPACE/.erika-src" checkout --quiet --detach FETCH_HEAD
+          # Apply the first-frame fix patch (open waits for decoded frame at seek target,
+          # timestamp diagnostics, probe size options) carried in this branch.
+          git -C "$GITHUB_WORKSPACE/.erika-src" apply --whitespace=nowarn "$GITHUB_WORKSPACE/.github/erika-first-frame-fix.patch"
+          test -f "$GITHUB_WORKSPACE/.erika-src/crates/erika_capi/Cargo.toml"
+          echo "已检出 liberika $(git -C "$GITHUB_WORKSPACE/.erika-src" rev-parse --short HEAD) 并应用首帧补丁"
 
       - name: Validate App Store Connect configuration
         if: inputs.upload-to-app-store

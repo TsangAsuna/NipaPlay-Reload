@@ -383,17 +383,49 @@ extension VideoPlayerStateDanmaku on VideoPlayerState {
   /// Reconciles danmaku after the persisted plugin renderer changes. A player
   /// kernel with native danmaku always keeps ownership; plugin selection only
   /// becomes effective on playback kernels without native danmaku.
-  void handleDanmakuRendererChanged() {
+  Future<void> handleDanmakuRendererChanged() async {
     try {
       if (!player.supportsNativeDanmaku) {
+        // 所有权切到 Flutter（如 Erika 超分开启）：先 await 静音内核侧弹幕，
+        // 再喂当前列表，最后才暴露叠层。静音先于暴露，避免双层叠加。
+        await player.setNativeDanmakuEnabled(false);
+        if (_danmakuList.isNotEmpty) {
+          danmakuController?.loadDanmaku(_danmakuList);
+        }
         _notifyListeners();
         return;
       }
-      _syncErikaDanmakuConfig();
-      unawaited(player.loadNativeDanmaku(_danmakuList));
+      // 切回 native：先清 Flutter 叠层，再 await 完整配置（含 trackGapRatio），
+      // 最后才 load 列表。配置必须 await 完成，否则原生 retainer 会用旧
+      // trackGapRatio 排布首批弹幕，表现为弹幕挤在一起/间距全没了。
       danmakuController?.clearDanmaku();
+      await _syncErikaDanmakuConfigAwaited();
+      await player.setNativeDanmakuEnabled(_danmakuVisible);
+      await player.loadNativeDanmaku(_danmakuList);
     } catch (_) {}
     _notifyListeners();
+  }
+
+  /// Awaitable variant of [_syncErikaDanmakuConfig] for ordered handoff.
+  Future<void> _syncErikaDanmakuConfigAwaited() async {
+    if (!_erikaNativeDanmaku) return;
+    final fontFamily = danmakuFontFamily.isNotEmpty ? danmakuFontFamily : null;
+    final fontPath =
+        danmakuFontFilePath.isNotEmpty ? danmakuFontFilePath : null;
+    await player.setNativeDanmakuConfig(
+      opacity: _danmakuOpacity,
+      fontSize: effectiveNativeDanmakuFontSize,
+      displayArea: _danmakuDisplayArea,
+      mergeDuplicates: _mergeDanmaku,
+      allowStacking: _danmakuStacking,
+      scrollDurationSeconds: danmakuScrollDurationSeconds,
+      trackGapRatio: _danmakuDfmPlusTrackGap,
+      outlineWidth: _next2DanmakuOutlineWidth,
+      shadowStyle: _danmakuShadowStyle.index,
+      customFontFamily: fontFamily,
+      customFontFilePath: fontPath,
+    );
+    _syncNativeDanmakuGlobalOffset();
   }
 
   // Push the current danmaku display settings down to the native kernel.

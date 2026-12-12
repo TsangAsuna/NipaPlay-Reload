@@ -483,7 +483,8 @@ class _VideoPlayerUIState extends State<VideoPlayerUI>
     WidgetsBinding.instance.addObserver(this);
     _pluginRendererChangeSubscription =
         DanmakuKernelFactory.onRendererChanged.listen((_) {
-      _videoPlayerStateInstance?.handleDanmakuRendererChanged();
+      final state = _videoPlayerStateInstance;
+      if (state != null) unawaited(state.handleDanmakuRendererChanged());
       if (mounted) setState(() {});
     });
     // 移除键盘事件处理

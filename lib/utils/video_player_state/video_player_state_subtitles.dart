@@ -53,7 +53,7 @@ extension VideoPlayerStateSubtitles on VideoPlayerState {
       return;
     }
     _pluginDanmakuBlockWords = words;
-    _updateMergedDanmakuList();
+    unawaited(_updateMergedDanmakuList());
   }
 
   // 更新指定的字幕轨道信息
@@ -299,7 +299,7 @@ extension VideoPlayerStateSubtitles on VideoPlayerState {
       _blockTopDanmaku = block;
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool(SettingsKeys.blockTopDanmaku, block);
-      _updateMergedDanmakuList();
+      await _updateMergedDanmakuList();
     }
   }
 
@@ -316,7 +316,7 @@ extension VideoPlayerStateSubtitles on VideoPlayerState {
       _blockBottomDanmaku = block;
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool(SettingsKeys.blockBottomDanmaku, block);
-      _updateMergedDanmakuList();
+      await _updateMergedDanmakuList();
     }
   }
 
@@ -333,7 +333,7 @@ extension VideoPlayerStateSubtitles on VideoPlayerState {
       _blockScrollDanmaku = block;
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool(SettingsKeys.blockScrollDanmaku, block);
-      _updateMergedDanmakuList();
+      await _updateMergedDanmakuList();
     }
   }
 
@@ -392,7 +392,7 @@ extension VideoPlayerStateSubtitles on VideoPlayerState {
     _spoilerDanmakuPendingTexts = null;
     _spoilerDanmakuPendingTargetVideoPath = null;
 
-    _updateMergedDanmakuList();
+    await _updateMergedDanmakuList();
   }
 
   SpoilerAiApiFormat _parseSpoilerAiApiFormat(String? raw) {
@@ -527,7 +527,7 @@ extension VideoPlayerStateSubtitles on VideoPlayerState {
     if (shouldRestartAnalysis) {
       _resetSpoilerDanmakuAnalysisForConfigChange();
       if (_spoilerPreventionEnabled) {
-        _updateMergedDanmakuList();
+        await _updateMergedDanmakuList();
         return;
       }
     }
@@ -568,7 +568,7 @@ extension VideoPlayerStateSubtitles on VideoPlayerState {
     if (word.isNotEmpty && !_danmakuBlockWords.contains(word)) {
       _danmakuBlockWords.add(word);
       await _saveDanmakuBlockWords();
-      _updateMergedDanmakuList();
+      await _updateMergedDanmakuList();
     }
   }
 
@@ -577,7 +577,7 @@ extension VideoPlayerStateSubtitles on VideoPlayerState {
     if (_danmakuBlockWords.contains(word)) {
       _danmakuBlockWords.remove(word);
       await _saveDanmakuBlockWords();
-      _updateMergedDanmakuList();
+      await _updateMergedDanmakuList();
     }
   }
 

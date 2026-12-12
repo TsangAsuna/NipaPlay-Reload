@@ -680,6 +680,9 @@ int _exactEndStreak = 0;
   // 弹幕屏蔽词
   List<String> _danmakuBlockWords = []; // 弹幕屏蔽词列表
   List<String> _pluginDanmakuBlockWords = [];
+  // 后台合并/排序/过滤结果的代次。UI isolate 侧 void setter 用 unawaited
+  // 触发后台 compute，代次用于丢弃过期结果，避免旧的合并回包覆盖新配置。
+  int _mergedDanmakuComputeGeneration = 0;
   VoidCallback? _pluginServiceListener;
   PluginService? _pluginService;
   int _totalDanmakuCount = 0; // 添加一个字段来存储总弹幕数

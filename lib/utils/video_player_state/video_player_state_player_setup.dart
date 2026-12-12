@@ -1016,7 +1016,7 @@ extension VideoPlayerStatePlayerSetup on VideoPlayerState {
           _clearDanmakuAutoLoadState();
           _addStatusMessage('已跳过弹幕匹配');
           _applyTimelineDanmakuTrackForCurrentVideo();
-          _updateMergedDanmakuList();
+          await _updateMergedDanmakuList();
           return;
         }
 
@@ -1035,7 +1035,7 @@ extension VideoPlayerStatePlayerSetup on VideoPlayerState {
           }
           if (!canContinue()) return;
           _applyTimelineDanmakuTrackForCurrentVideo();
-          _updateMergedDanmakuList();
+          await _updateMergedDanmakuList();
           return;
         }
 
@@ -1120,7 +1120,7 @@ extension VideoPlayerStatePlayerSetup on VideoPlayerState {
         if (!canContinue()) return;
         // 应用时间轴告知弹幕轨道：避免开关默认开启但轨道未生成导致“无效”
         _applyTimelineDanmakuTrackForCurrentVideo();
-        _updateMergedDanmakuList();
+        await _updateMergedDanmakuList();
       }
 
       if (!fastPlaybackStartup || forceDfmDanmakuBeforePlayback) {

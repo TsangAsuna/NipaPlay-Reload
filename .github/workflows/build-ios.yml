@@ -8,6 +8,11 @@ on:
         required: false
         default: false
         type: boolean
+      erika-force-source-build:
+        description: '是否从打了修复补丁的 liberika 源码构建 Erika iOS 原生库（而非下载预编译包）'
+        required: false
+        default: false
+        type: boolean
     secrets:
       IOS_DISTRIBUTION_CERTIFICATE_BASE64:
         description: '包含 Apple Distribution 证书和私钥 of the P12 (Base64)'
@@ -61,7 +66,13 @@ jobs:
     env:
       FVP_DEPS_URL: https://github.com/wang-bin/mdk-sdk/releases/latest/download/
       FVP_DEPS_LATEST: 1
-      ERIKA_PREBUILT: "1"
+      ERIKA_PREBUILT: "${{ inputs.erika-force-source-build && '0' || '1' }}"
+      # erika_flutter's CocoaPods/CMake runtime script keys off these, not
+      # ERIKA_PREBUILT. It also requires ERIKA_REPO_ROOT to point at a full
+      # liberika checkout when source-building.
+      ERIKA_FORCE_SOURCE_BUILD: "${{ inputs.erika-force-source-build && '1' || '0' }}"
+      ERIKA_REPO_ROOT: "${{ github.workspace }}/.erika-src"
+      ERIKA_NATIVE_PROFILE: lgpl
     steps:
       - name: Select Xcode version
         run: sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
@@ -72,6 +83,22 @@ jobs:
           token: ${{ github.token }}
           fetch-depth: 0
           submodules: recursive
+
+      - name: Prepare patched Erika source checkout
+        if: inputs.erika-force-source-build
+        shell: bash
+        run: |
+          set -euo pipefail
+          # erika_flutter's pod CMake source branch needs a full liberika
+          # checkout at ERIKA_REPO_ROOT (crates/erika_capi + third_party deps).
+          rm -rf "$GITHUB_WORKSPACE/.erika-src"
+          git init --quiet "$GITHUB_WORKSPACE/.erika-src"
+          git -C "$GITHUB_WORKSPACE/.erika-src" remote add origin https://github.com/AimesSoft/liberika.git
+          git -C "$GITHUB_WORKSPACE/.erika-src" fetch --quiet --depth 1 origin 787f7411e1995baebfb9b2e956ce72e7148c170a
+          git -C "$GITHUB_WORKSPACE/.erika-src" checkout --quiet --detach FETCH_HEAD
+          git -C "$GITHUB_WORKSPACE/.erika-src" apply --whitespace=nowarn "$GITHUB_WORKSPACE/.github/erika-first-frame-fix.patch"
+          test -f "$GITHUB_WORKSPACE/.erika-src/crates/erika_capi/Cargo.toml"
+          echo "已检出 liberika $(git -C "$GITHUB_WORKSPACE/.erika-src" rev-parse --short HEAD) 并应用首帧补丁"
 
       - name: Validate App Store Connect configuration
         if: inputs.upload-to-app-store
